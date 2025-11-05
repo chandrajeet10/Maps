@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Live Location Tracker</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        html, body, #map { height: 100%; margin: 0; padding: 0; }
+        .panel { position: absolute; top: 10px; left: 10px; background: #fff; padding: 10px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.15); z-index: 1000; }
+        .panel input, .panel button {{ margin: 4px 0; width: 200px; }}
+    </style>
+</head>
+<body>
+    <div class="panel">
+        <div><b>User ID</b></div>
+        <input id="uid" type="number" value="1" />
+        <div><b>History Controls</b></div>
+        <input id="from" type="datetime-local" />
+        <input id="to" type="datetime-local" />
+        <button id="load">Load History</button>
+        <div id="status"></div>
+    </div>
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        const map = L.map('map').setView([20.5937, 78.9629], 5);
+        L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {
+            maxZoom: 19,
+            attribution: '&copy; OpenStreetMap'
+        }).addTo(map);
+
+        let marker = null;
+        let poly = null;
+
+        function setStatus(msg) {{
+            document.getElementById('status').textContent = msg;
+        }}
+
+        // Connect WS
+        const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
+        const socket = new WebSocket(`${{wsProto}}://${{location.host}}/ws/location/`);
+
+        socket.onopen = () => setStatus('WebSocket connected');
+        socket.onclose = () => setStatus('WebSocket disconnected');
+        socket.onerror = () => setStatus('WebSocket error');
+
+        socket.onmessage = (e) => {{
+            const data = JSON.parse(e.data);
+            if (typeof data.latitude !== 'number' || typeof data.longitude !== 'number') return;
+
+            const latlng = [data.latitude, data.longitude];
+            if (!marker) {{
+                marker = L.marker(latlng).addTo(map);
+                map.setView(latlng, 15);
+            }} else {{
+                marker.setLatLng(latlng);
+            }}
+        }};
+
+        // Send my location continuously
+        if ('geolocation' in navigator) {{
+            navigator.geolocation.watchPosition(
+            /** @param {GeolocationPosition} pos */
+            pos => {{
+                const uid = parseInt(document.getElementById('uid').value || '1', 10);
+                const payload = {{
+                    user: uid,
+                    latitude: pos.coords.latitude,
+                    longitude: pos.coords.longitude
+                }};
+                if (socket.readyState === WebSocket.OPEN) {{
+                    socket.send(JSON.stringify(payload));
+                }}
+            });
+        }}
+
+        // Load history polyline
+        document.getElementById('load').addEventListener('click', () => {{
+            const uid = parseInt(document.getElementById('uid').value || '1', 10);
+            const from = document.getElementById('from').value;
+            const to = document.getElementById('to').value;
+
+            let url = `/api/history/${{uid}}/`;
+            const params = [];
+            if (from) params.push('from=' + new Date(from).toISOString());
+            if (to) params.push('to=' + new Date(to).toISOString());
+            if (params.length) url += '?' + params.join('&');
+
+            fetch(url)
+              .then(r => r.json())
+              .then(rows => {{
+                  const latlngs = rows.map(r => [r.latitude, r.longitude]);
+                  if (poly) {{
+                      map.removeLayer(poly);
+                  }}
+                  if (latlngs.length) {{
+                      poly = L.polyline(latlngs).addTo(map);
+                      map.fitBounds(poly.getBounds());
+                  }}
+              }})
+              .catch(() => setStatus('Failed to load history'));
+        }});
+    </script>
+</body>
+</html>
